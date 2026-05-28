@@ -1,0 +1,168 @@
+TEST CASE: SSH Connectivity - Password and Key-Based Authentication
+===================================================================
+
+Test Case ID : TC-SSH-001
+Author       : Varun Gadi
+Date         : 2026-05-28
+
+
+OBJECTIVE
+---------
+Verify that the system under test (SUT) accepts SSH connections using
+both password-based and public key-based authentication, and correctly
+rejects connections with invalid credentials in both modes.
+
+
+PRECONDITIONS
+-------------
+1. The SUT has a clean Ubuntu Server installation.
+2. openssh-server is installed and running:
+     systemctl status ssh
+3. Port 22 is open in the firewall (ufw allow 22).
+4. A test user account exists on the SUT:
+     username : certuser
+     password : stored in team secrets vault
+5. The client machine has openssh-client and sshpass installed.
+6. The following key pairs have been generated on the client before
+   the test (no passphrase):
+     ssh-keygen -t rsa -b 4096 -f ~/.ssh/test_rsa -N ""
+     ssh-keygen -t ed25519 -f ~/.ssh/test_ed25519 -N ""
+7. Neither public key is installed on the SUT yet (done in setup below).
+8. /etc/ssh/sshd_config on the SUT has:
+     PasswordAuthentication yes
+     PubkeyAuthentication   yes
+     PermitRootLogin        no
+9. Basic network connectivity between client and SUT is confirmed
+   with a successful ping before starting.
+
+
+TOOLS USED
+----------
+- ssh          : making connection attempts
+- sshpass      : supplying passwords non-interactively in scripts
+- ssh-keygen   : generating key pairs and checking fingerprints
+- ssh-copy-id  : installing public keys into authorized_keys
+- systemctl    : checking sshd status on the SUT
+- journalctl   : reading sshd auth logs on the SUT
+
+
+SETUP
+-----
+1. Confirm sshd is active:
+     sudo systemctl is-active ssh
+2. Create the test user if not present:
+     sudo useradd -m -s /bin/bash certuser
+     echo "certuser:<password>" | sudo chpasswd
+3. Make sure ~/.ssh exists for certuser on the SUT:
+     sudo mkdir -p /home/certuser/.ssh
+     sudo chmod 700 /home/certuser/.ssh
+     sudo chown certuser:certuser /home/certuser/.ssh
+4. Generate key pairs on the client (see Preconditions #6).
+5. Note the SUT host key fingerprint for the test record:
+     ssh-keyscan <SUT_IP> | ssh-keygen -lf -
+
+
+TEST SCENARIOS
+--------------
+
+  TC-SSH-001-A  Password auth, valid credentials
+  ------------------------------------------------
+  Steps:
+    1. From the client run:
+         sshpass -p '<password>' ssh -o StrictHostKeyChecking=no \
+           certuser@<SUT_IP> "echo AUTH_OK"
+    2. Check the exit code and stdout.
+    3. On the SUT check:
+         journalctl -u ssh --since "1 min ago" | grep "Accepted password"
+
+  Pass: exit code 0, stdout shows AUTH_OK, log shows "Accepted password
+        for certuser".
+  Fail: non-zero exit, "Permission denied" in stderr, or no log match.
+
+
+  TC-SSH-001-B  Password auth, wrong password
+  --------------------------------------------
+  Steps:
+    1. From the client run:
+         sshpass -p 'wrongpassword' ssh -o StrictHostKeyChecking=no \
+           certuser@<SUT_IP> "echo AUTH_OK" 2>&1
+    2. Check the exit code and output.
+    3. On the SUT check:
+         journalctl -u ssh --since "1 min ago" | grep "Failed password"
+
+  Pass: non-zero exit, output contains "Permission denied", log shows
+        "Failed password for certuser".
+  Fail: exit code 0 (login unexpectedly succeeded).
+
+
+  TC-SSH-001-C  Public key auth, RSA key
+  ----------------------------------------
+  Steps:
+    1. Install the RSA public key (uses password auth from 001-A):
+         ssh-copy-id -i ~/.ssh/test_rsa.pub certuser@<SUT_IP>
+    2. Connect using the private key only:
+         ssh -i ~/.ssh/test_rsa -o PasswordAuthentication=no \
+           certuser@<SUT_IP> "echo KEY_OK"
+    3. Check exit code and stdout.
+    4. On the SUT check:
+         journalctl -u ssh --since "1 min ago" | grep "Accepted publickey"
+
+  Pass: exit code 0, stdout shows KEY_OK, log shows "Accepted publickey
+        for certuser" with RSA or rsa-sha2 noted.
+  Fail: non-zero exit or "Permission denied (publickey)" in stderr.
+
+
+  TC-SSH-001-D  Public key auth, Ed25519 key
+  --------------------------------------------
+  Steps:
+    1. Install the Ed25519 public key:
+         ssh-copy-id -i ~/.ssh/test_ed25519.pub certuser@<SUT_IP>
+    2. Connect using the Ed25519 private key:
+         ssh -i ~/.ssh/test_ed25519 -o PasswordAuthentication=no \
+           certuser@<SUT_IP> "echo ED25519_OK"
+    3. Check exit code and stdout.
+    4. Confirm log mentions ed25519.
+
+  Pass: exit code 0, stdout shows ED25519_OK, log shows ed25519 key
+        accepted.
+  Fail: connection refused or key type reported as unsupported.
+
+
+  TC-SSH-001-E  Public key auth, unknown key (negative test)
+  ------------------------------------------------------------
+  Steps:
+    1. Generate a throw-away key pair that is NOT installed on the SUT:
+         ssh-keygen -t ed25519 -f /tmp/unknown_key -N ""
+    2. Attempt to connect with it:
+         ssh -i /tmp/unknown_key -o PasswordAuthentication=no \
+           certuser@<SUT_IP> "echo SHOULD_FAIL" 2>&1
+    3. Check exit code and output.
+
+  Pass: non-zero exit, stderr shows "Permission denied (publickey)",
+        no successful auth event in sshd log.
+  Fail: connection succeeds - this would be a critical security failure.
+
+
+TEARDOWN
+--------
+1. Remove both test keys from the SUT:
+     sudo truncate -s 0 /home/certuser/.ssh/authorized_keys
+2. Delete the throw-away key from the client:
+     rm -f /tmp/unknown_key /tmp/unknown_key.pub
+3. Optionally remove the certuser account:
+     sudo userdel -r certuser
+4. If sshd_config was modified during setup, restore it and reload:
+     sudo systemctl reload ssh
+5. Save the relevant journalctl output to the certification results
+   directory before clearing logs.
+
+
+OVERALL PASS/FAIL
+-----------------
+PASS if:
+  - Scenarios A, C, D complete with exit code 0 and expected output.
+  - Scenarios B, E are rejected with non-zero exit and no login granted.
+  - All sshd log entries match what is expected above.
+
+FAIL if any single scenario does not meet its criteria, or if the SUT
+becomes unreachable at any point during the test run.

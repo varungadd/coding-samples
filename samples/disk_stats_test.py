@@ -26,7 +26,7 @@ import time
 
 
 SETTLE_TIME = 5       # seconds to wait after I/O before re-reading stats
-NVDIMM_TAG  = "pmem"  # NVDIMM devices are skipped entirely
+NVDIMM_TAG = "pmem"  # NVDIMM devices are skipped entirely
 
 
 def die(msg):
@@ -103,7 +103,7 @@ def run_hdparm(disk):
 
 def stats_changed(disk):
     proc_before = read_diskstats_line(disk)
-    sys_before  = read_sys_stat(disk)
+    sys_before = read_sys_stat(disk)
 
     run_hdparm(disk)
 

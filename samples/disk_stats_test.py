@@ -111,7 +111,7 @@ def stats_changed(disk):
     time.sleep(SETTLE_TIME)
 
     proc_after = read_diskstats_line(disk)
-    sys_after  = read_sys_stat(disk)
+    sys_after = read_sys_stat(disk)
 
     assert_check(
         proc_before != proc_after,
